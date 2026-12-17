@@ -23,7 +23,7 @@ To open it again later, double-click **SignalPeak** in the **build** folder. You
 ## Compare two positions
 
 1. Leave your Mac in its usual spot for about 10 seconds.
-2. Click the bars and choose **Set starting score**.
+2. Click the bars, expand **Compare positions**, and choose **Set starting score**.
 3. Move your Mac to a second spot. Keep the lid angle the same and wait at least 5 seconds.
 4. Check the change next to the score. **+8** means better, **−8** means worse, and **+0** means unchanged.
 5. Move back and repeat. Look for an improvement that lasts across several readings.
@@ -43,12 +43,18 @@ Click the bars to see the last minute of readings. The newest values are on the 
 | Router ping | How long a round trip to your local router takes | Lower |
 | Packet loss | The share of recent router checks that got no reply | Lower |
 
-The score is an estimate for comparing positions. It combines SNR (35%), signal (25%), router ping (15%), packet loss (15%) and Tx rate (10%). It averages about three seconds of readings to smooth out brief fluctuations. **Best 5s** shows the highest five-second average. SignalPeak doesn't measure internet download speed.
+The score is an estimate for comparing positions. It combines SNR (35%), signal (25%), router ping (15%), packet loss (15%) and Tx rate (10%). It averages about three seconds of readings to smooth out brief fluctuations. **Peak** shows the highest five-second average. SignalPeak doesn't measure internet download speed.
 
 ## Customize SignalPeak
 
-- **Refresh** controls how often SignalPeak asks macOS for readings. Start with **1 s** for everyday use or try **250 ms** while moving your Mac. macOS may return the same reading several times.
-- **Gear menu** lets you show the icon alone, add the score, or add signal strength. You can also quit SignalPeak here.
+Open the gear menu at the top of the panel.
+
+- **Refresh interval** controls how often SignalPeak asks macOS for readings. Start with **1 s** for everyday use or try **250 ms** while moving your Mac. macOS may return the same reading several times.
+- **Menu bar appearance** lets you show the icon alone, add the score, or add signal strength.
+- **Launch at login** starts SignalPeak when you sign in. Move the app to Applications and open it there before turning this on. If macOS asks for approval, allow SignalPeak in System Settings under Login Items.
+- **About SignalPeak** shows the version. Use **Quit SignalPeak** or press **⌘Q** while the app is active to quit.
+
+Hover over a measurement to learn what it means. The solid line shows signal, the dotted line shows noise, and the dashed line shows SNR.
 
 ## Privacy and troubleshooting
 
