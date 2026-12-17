@@ -19,5 +19,5 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-swiftc -module-cache-path build/cache -parse-as-library Quality.swift App.swift -o "$app/Contents/MacOS/SignalPeak"
+swiftc -O -whole-module-optimization -module-cache-path build/cache -parse-as-library Quality.swift Router.swift Diagnostics.swift App.swift -o "$app/Contents/MacOS/SignalPeak"
 codesign --force --sign - "$app"

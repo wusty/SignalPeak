@@ -22,7 +22,7 @@ struct Reading {
         }
         add(Double(signal), -85, -45, 25)
         add(snr.map(Double.init), 10, 45, 35)
-        add(latency, 80, 3, 15)
+        add(loss == 1 ? 80 : latency, 80, 3, 15)
         add(loss, 0.25, 0, 15)
         add(rate, 0, 1200, 10)
         return total * 100 / weights
@@ -32,7 +32,19 @@ struct Reading {
 struct Meter {
     var recent = [(time:Double, value:Double)]()
     var scores = [(time:Double, value:Int)]()
-    var baseline: Int?
+    private(set) var baseline: Int?
+    private var deadline: Double?
+
+    mutating func endComparison() {
+        baseline = nil
+        deadline = nil
+    }
+
+    mutating func expire(at now: Double) -> Bool {
+        guard let deadline, now >= deadline else { return false }
+        endComparison()
+        return true
+    }
     var best: Int?
     var level = 0
     var score: Int { scores.last?.value ?? 0 }
@@ -41,6 +53,8 @@ struct Meter {
         recent.removeAll { now - $0.time >= 3 }
         recent.append((now,raw))
         let mean = recent.reduce(0) { $0 + $1.value } / Double(recent.count)
+        // Sparse background samples cannot establish a sustained five-second peak.
+        if let last = scores.last, now - last.time > 2.5 { scores.removeAll() }
         scores.removeAll { now - $0.time > 6 }
         scores.append((now,Int(mean.rounded())))
         let cuts = [20,40,60,75,90]
@@ -52,9 +66,20 @@ struct Meter {
             best = max(best ?? 0, window.reduce(0) { $0 + $1.value } / window.count)
         }
     }
-    mutating func mark() {
+    mutating func mark(at now: Double = ProcessInfo.processInfo.systemUptime) {
+        deadline = now + 600
         baseline = score
         best = nil
         scores = Array(scores.suffix(1))
+    }
+}
+
+enum Refresh {
+    static let choices = [0, 1000, 500, 250, 100, 50]
+    static func milliseconds(manual: Int, connected: Bool, open: Bool, comparing: Bool, lowPower: Bool = false) -> Int {
+        guard connected else { return 10000 }
+        if manual > 0 { return manual }
+        if comparing { return 100 }
+        return open ? 500 : (lowPower ? 10000 : 5000)
     }
 }

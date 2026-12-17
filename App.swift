@@ -3,27 +3,6 @@ import SwiftUI
 import CoreWLAN
 import SystemConfiguration
 
-func run(_ path: String, _ args: [String]) -> (Int32,String) {
-    let process = Process(), pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath:path)
-    process.arguments = args
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    do { try process.run() } catch { return (-1,"") }
-    let output = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    return (process.terminationStatus,String(decoding:output,as:UTF8.self))
-}
-
-// Only probe the gateway when macOS routes it over Wi-Fi.
-func probe(_ router: String, interface: String) -> Double? {
-    guard run("/sbin/route",["-n","get",router]).1.contains("interface: " + interface + "\n") else { return nil }
-    let result = run("/sbin/ping",["-n","-c","1","-W","750","-t","1",router])
-    guard result.0 == 0, let part = result.1.components(separatedBy:"time=").dropFirst().first,
-          let value = part.split(separator:" ").first else { return nil }
-    return Double(value)
-}
-
 struct Sample {
     let id: String
     let label: String
@@ -36,65 +15,88 @@ class Sampler {
     var key = ""
     let queue = DispatchQueue(label:"SignalPeak.sampling")
     private var pending = false
-    private var nextProbe = 0.0
+    var active = false
+    private var lastProbe = -Double.infinity
     private var generation = 0
-    var probes = [Double?]()
+    private var probes = ProbeWindow()
+    private var gateway = ""
+    private var network = ""
+    private var nextLookup = 0.0
+
+    func reset() {
+        key = ""
+        generation += 1
+        probes = ProbeWindow()
+        nextLookup = 0
+    }
+
+    private func lookup(_ name: String) -> String {
+        let keys = SCDynamicStoreCopyKeyList(store,"State:/Network/Service/[^/]+/IPv4" as CFString) as? [String] ?? []
+        for key in keys {
+            let config = SCDynamicStoreCopyValue(store,key as CFString) as? [String:Any]
+            if config?["InterfaceName"] as? String == name, let router = config?["Router"] as? String {
+                return router
+            }
+        }
+        return ""
+    }
+
     func sample() -> Sample? {
         guard let wifi = client.interface(), let name = wifi.interfaceName,
-              let channel = wifi.wlanChannel() else { key = ""; return nil }
+              let channel = wifi.wlanChannel() else { reset(); return nil }
         let signal = wifi.rssiValue()
-        guard signal < 0 else { key = ""; return nil }
+        guard (-126 ... -1).contains(signal) else { reset(); return nil }
         let noise = wifi.noiseMeasurement(), rate = wifi.transmitRate()
-        let keys = SCDynamicStoreCopyKeyList(store,"State:/Network/Service/[^/]+/IPv4" as CFString) as? [String] ?? []
-        let router = keys.compactMap { key -> String? in
-            let config = SCDynamicStoreCopyValue(store,key as CFString) as? [String:Any]
-            guard config?["InterfaceName"] as? String == name else { return nil }
-            return config?["Router"] as? String
-        }.first ?? ""
         let band = channel.channelBand == .band2GHz ? "2.4 GHz" : channel.channelBand == .band5GHz ? "5 GHz" : "Other band"
         let label = "\(band)  ·  Channel \(channel.channelNumber)"
-        let id = label + router + (wifi.bssid() ?? "")
+        let now = ProcessInfo.processInfo.systemUptime
+        let identity = name + label + (wifi.bssid() ?? "")
+        if identity != network || now >= nextLookup {
+            network = identity
+            gateway = lookup(name)
+            nextLookup = now + 5
+        }
+        let router = gateway
+        let id = identity + "|" + router
         if key != id {
-            probes = []
+            probes = ProbeWindow()
             key = id
             generation += 1
-            nextProbe = 0
+            lastProbe = -Double.infinity
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        if !router.isEmpty && !pending && now >= nextProbe {
+        if !router.isEmpty && !pending && now - lastProbe >= (active ? 0.97 : 4.75) {
             pending = true
-            nextProbe = now + 0.97
+            lastProbe = now
             let session = generation
             DispatchQueue.global(qos:.utility).async { [self] in
-                let result = probe(router,interface:name)
+                let result = Router.ping(router,interface:name)
                 queue.async { [self] in
                     pending = false
                     guard session == generation else { return }
-                    probes = Array((probes + [result]).suffix(10))
+                    probes.record(result)
                 }
             }
         }
-        // A gateway that never responds may be blocking ICMP.
-        let usable = probes.contains(where: { $0 != nil })
-        return Sample(id:id,label:label,reading:Reading(signal:signal,noise:noise < signal ? noise : nil,
-            rate:rate > 0 ? rate : nil,probes:usable ? probes : []))
+        return Sample(id:id,label:label,reading:Reading(signal:signal,noise:(-126 ... -1).contains(noise) ? noise : nil,
+            rate:rate > 0 ? rate : nil,probes:probes.samples))
     }
 }
 
 final class Model: ObservableObject {
     @Published var meter = Meter()
-    @Published var history = [(time: Double, reading: Reading)]()
-    static let intervals = [1000,500,250,100,50]
+    private(set) var history = ArraySlice<(time: Double, reading: Reading)>()
+    static let intervals = Refresh.choices
     @Published var interval: Int = {
         let saved = UserDefaults.standard.integer(forKey:"refreshMilliseconds")
-        return Model.intervals.contains(saved) ? saved : 1000
+        return Model.intervals.contains(saved) ? saved : 0
     }() {
         didSet {
             UserDefaults.standard.set(interval,forKey:"refreshMilliseconds")
-            reschedule(interval)
+            refresh()
         }
     }
-    var reschedule: (Int) -> Void = { _ in }
+    @Published var comparisonExpanded = false
+    @Published var resetNotice: String?
     @Published var label = "Checking Wi-Fi…"
     @Published var style = UserDefaults.standard.integer(forKey:"style") {
         didSet { UserDefaults.standard.set(style,forKey:"style"); refresh() }
@@ -103,27 +105,35 @@ final class Model: ObservableObject {
     var key = ""
     var current: Reading? { history.last?.reading }
     func update(_ sample: Sample?) {
-        if key != sample?.id {
+        let newKey = sample?.id ?? ""
+        if key != newKey {
+            if meter.baseline != nil { resetNotice = "Wi-Fi changed. Set a new starting score to compare positions." }
             meter = Meter()
             history = []
         }
-        key = sample?.id ?? ""
+        key = newKey
         label = sample?.label ?? "Wi-Fi unavailable"
         if let sample {
             let now = ProcessInfo.processInfo.systemUptime
-            history.removeAll { now - $0.time > 60 }
+            while let first = history.first, now - first.time > 60 { history.removeFirst() }
+            if history.startIndex >= 2048 { history = ArraySlice(Array(history)) }
+            if meter.expire(at: now) {
+                comparisonExpanded = false
+                resetNotice = "Comparison ended after 10 minutes."
+            }
             history.append((now,sample.reading))
             meter.record(sample.reading.score, at:now)
         }
         refresh()
     }
     func setStart() {
+        resetNotice = nil
         meter.mark()
         refresh()
     }
 
     func endComparison() {
-        meter.baseline = nil
+        meter.endComparison()
         refresh()
     }
 }
@@ -165,7 +175,7 @@ private enum Trace: String, CaseIterable {
 }
 
 private struct HistoryChart: View {
-    let history: [(time: Double, reading: Reading)]
+    let history: ArraySlice<(time: Double, reading: Reading)>
     var body: some View {
         VStack(spacing: 4) {
             Canvas { context, size in
@@ -243,11 +253,23 @@ private struct SettingsMenu: View {
                 Text("Icon and score").tag(1)
                 Text("Icon and signal").tag(2)
             }.pickerStyle(.menu)
-            Picker("Refresh interval", selection: $model.interval) {
-                ForEach(Model.intervals, id: \.self) { ms in
-                    Text(ms == 1000 ? "1 s  (1 Hz)" : "\(ms) ms  (\(1000/ms) Hz)").tag(ms)
+            Menu("Refresh interval") {
+                Picker("Refresh interval", selection: $model.interval) {
+                    Text("Adaptive").tag(0)
+                    ForEach(Model.intervals.filter { $0 > 0 }, id: \.self) { ms in
+                        Text(ms == 1000 ? "1 s  (1 Hz)" : "\(ms) ms  (\(1000/ms) Hz)").tag(ms)
+                    }
+                }.pickerStyle(.inline)
+                Divider()
+                Section("Adaptive timing") {
+                    Text("Background · 5 s")
+                    Text("Low Power Mode in background · 10 s")
+                    Text("Panel open · 500 ms")
+                    Text("Comparing positions · 100 ms")
                 }
-            }.pickerStyle(.menu)
+                Divider()
+                Text("All modes · 10 s when disconnected")
+            }
             Divider()
             Toggle("Launch at login", isOn: Binding(get: { status == .enabled || status == .requiresApproval },
                                                    set: changeLogin))
@@ -257,9 +279,19 @@ private struct SettingsMenu: View {
             Divider()
             Button("About SignalPeak") {
                 NSApp.activate(ignoringOtherApps: true)
-                NSApp.orderFrontStandardAboutPanel(options: [
-                    .credits: NSAttributedString(string: "Find the best Wi-Fi reception on your desk.")
-                ])
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                paragraph.paragraphSpacing = 6
+                let overview = NSAttributedString(string: """
+                    Find the best Wi-Fi spot on your desk.
+                    Adaptive mode checks more often while you compare positions and slows down in the background to save battery.
+                    Your readings stay on your Mac. No accounts or analytics.
+                    """, attributes: [
+                        .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: paragraph
+                    ])
+                NSApp.orderFrontStandardAboutPanel(options: [.credits: overview])
             }
             Button("Quit SignalPeak") { NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
@@ -280,7 +312,6 @@ private struct SettingsMenu: View {
 
 struct Panel: View {
     @ObservedObject var model: Model
-    @State private var comparisonExpanded = false
     var m: Meter { model.meter }
 
     var body: some View {
@@ -290,6 +321,13 @@ struct Panel: View {
                 Spacer()
                 Text(model.label).foregroundStyle(.secondary).font(.callout)
                 SettingsMenu(model: model)
+            }
+            if let notice = model.resetNotice {
+                HStack {
+                    Text(notice)
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Button("Dismiss") { model.resetNotice = nil }
+                }
             }
             if let r = model.current {
                 HStack(spacing: 10) {
@@ -303,7 +341,7 @@ struct Panel: View {
                     Spacer()
                     Text("Peak  \(m.best.map(String.init) ?? "—")")
                         .font(.callout).foregroundStyle(.secondary)
-                        .help("Highest five-second average since monitoring or comparison started.")
+                        .help("Best five-second average during frequent sampling. Keep the panel open for five seconds to measure it.")
                         .accessibilityHint("Highest five-second average")
                 }
                 VStack(spacing: 10) {
@@ -346,21 +384,21 @@ struct Panel: View {
                 }.fixedSize(horizontal: false, vertical: true)
                 Divider()
                 Button {
-                    comparisonExpanded.toggle()
+                    model.comparisonExpanded.toggle()
                 } label: {
                     HStack {
                         Label("Compare positions", systemImage: "scope")
                         Spacer()
-                        if let delta = m.delta, !comparisonExpanded {
+                        if let delta = m.delta, !model.comparisonExpanded {
                             Text(String(format: "%+d pts", delta)).foregroundStyle(.secondary)
                         }
-                        Image(systemName: comparisonExpanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: model.comparisonExpanded ? "chevron.down" : "chevron.right")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(comparisonExpanded ? "Expanded" : "Collapsed")
-                if comparisonExpanded {
+                .accessibilityValue(model.comparisonExpanded ? "Expanded" : "Collapsed")
+                if model.comparisonExpanded {
                     VStack(alignment: .leading, spacing: 8) {
                         if let start = m.baseline, let change = m.delta {
                             HStack {
@@ -371,7 +409,7 @@ struct Panel: View {
                                     .font(.headline)
                                     .foregroundStyle(change < 0 ? Color.orange : Color.primary)
                             }
-                            Text("Move your Mac and pause for 5 seconds at each spot. The menu bar shows the change from your start.")
+                            Text("Move your Mac and pause for 5 seconds at each spot. The menu bar shows the change for 10 minutes.")
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack {
@@ -380,7 +418,7 @@ struct Panel: View {
                                 Spacer()
                                 Button("End comparison") {
                                     model.endComparison()
-                                    comparisonExpanded = false
+                                    model.comparisonExpanded = false
                                 }
                             }
                         } else {
@@ -412,8 +450,12 @@ struct Panel: View {
 }
 
 @main
-final class App: NSObject, NSApplicationDelegate {
+final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     static func main() {
+        if CommandLine.arguments.contains("--benchmark") {
+            Diagnostics.benchmark()
+            return
+        }
         if CommandLine.arguments.contains("--check") {
             if let sample = Sampler().sample() {
                 print(sample.label, sample.reading.signal, sample.reading.score)
@@ -440,33 +482,98 @@ final class App: NSObject, NSApplicationDelegate {
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.mainMenu = main
         pop.behavior = .transient
-        pop.contentViewController = NSHostingController(rootView:Panel(model:model))
+        pop.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(powerChanged),
+            name: .NSProcessInfoPowerStateDidChange, object: nil)
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(waking), name: NSWorkspace.didWakeNotification, object: nil)
         item.button?.target = self
         item.button?.action = #selector(toggle)
-        model.refresh = { [weak self] in self?.draw() }
-        draw()
-        model.reschedule = { [weak self] milliseconds in
-            self?.timer.schedule(deadline:.now(),repeating:.milliseconds(milliseconds))
+        model.refresh = { [weak self] in
+            self?.schedule()
+            self?.draw()
         }
-        model.reschedule(model.interval)
         timer.setEventHandler { [self] in
             let sample = sampler.sample()
-            DispatchQueue.main.async { self.model.update(sample) }
+            DispatchQueue.main.async {
+                if !self.asleep { self.model.update(sample) }
+            }
         }
+        draw()
+        schedule()
         timer.resume()
     }
+
+    @objc private func powerChanged() {
+        DispatchQueue.main.async { self.schedule() }
+    }
+
+    private var measuring = false
+    private var asleep = false
+    private var cadence = 0
+    private func schedule() {
+        guard !asleep else { return }
+        let active = pop.isShown || model.meter.baseline != nil
+        if active != measuring {
+            measuring = active
+            sampler.queue.async { self.sampler.active = active }
+        }
+        let ms = Refresh.milliseconds(manual: model.interval, connected: model.current != nil,
+                                      open: pop.isShown, comparing: model.meter.baseline != nil,
+                                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        guard ms != cadence else { return }
+        cadence = ms
+        timer.schedule(deadline: .now(), repeating: .milliseconds(ms), leeway: .milliseconds(ms / 20))
+    }
+
+    func popoverDidShow(_ notification: Notification) { schedule() }
+    func popoverDidClose(_ notification: Notification) {
+        pop.contentViewController = nil
+        schedule()
+    }
+
+    @objc private func sleeping() {
+        asleep = true
+        cadence = 0
+        timer.schedule(deadline: .distantFuture)
+        sampler.queue.async { self.sampler.reset() }
+    }
+
+    @objc private func waking() {
+        asleep = false
+        model.update(nil)
+    }
+
     @objc func toggle() {
         guard let button = item.button else { return }
         if pop.isShown { pop.performClose(nil) }
         else {
             NSApp.activate(ignoringOtherApps: true)
+            pop.contentViewController = NSHostingController(rootView: Panel(model: model))
             pop.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
             pop.contentViewController?.view.window?.makeKey()
         }
     }
+    private lazy var icons: [NSImage] = (0...5).map { level in
+        let icon = NSImage(size: NSSize(width: 19, height: 15), flipped: false) { _ in
+            for i in 0..<5 {
+                NSColor.black.withAlphaComponent(i < level ? 1 : 0.22).setFill()
+                let bar = NSRect(x: i * 4, y: 0, width: 3, height: 3 + i * 3)
+                NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+            }
+            return true
+        }
+        icon.isTemplate = true
+        return icon
+    }
+    private var lastDisplay = ""
     func draw() {
         guard let b = item.button else { return }
         let m = model.meter
+        let display = "\(model.label)|\(model.style)|\(m.score)|\(m.level)|\(m.baseline ?? -1)|\(model.current?.signal ?? 0)"
+        guard display != lastDisplay else { return }
+        lastDisplay = display
         b.setAccessibilityLabel("SignalPeak")
         b.setAccessibilityValue(model.current == nil ? model.label : "Wi-Fi quality \(m.score) out of 100")
         b.alignment = .center
@@ -477,16 +584,7 @@ final class App: NSObject, NSApplicationDelegate {
             b.toolTip = model.label
             return
         }
-        let icon = NSImage(size: NSSize(width: 19, height: 15), flipped: false) { _ in
-            for i in 0..<5 {
-                NSColor.black.withAlphaComponent(i < m.level ? 1 : 0.22).setFill()
-                let bar = NSRect(x: i * 4, y: 0, width: 3, height: 3 + i * 3)
-                NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
-            }
-            return true
-        }
-        icon.isTemplate = true
-        b.image = icon
+        if b.image !== icons[m.level] { b.image = icons[m.level] }
         // AppKit handles the image gap and outer margins. Figure spaces match
         // the font's digit width, keeping the icon anchored as numbers change.
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
@@ -509,7 +607,7 @@ final class App: NSObject, NSApplicationDelegate {
             title = ""
         }
         b.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
-        b.title = title
+        if b.title != title { b.title = title }
         b.toolTip = "SignalPeak · \(m.score)/100 · \(r.signal) dBm" +
             (m.baseline.map { " · Starting score \($0)" } ?? "")
     }

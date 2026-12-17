@@ -1,8 +1,10 @@
 # SignalPeak
 
-**Find the best spot for Wi-Fi on your desk.** SignalPeak is a small macOS menu bar app that shows the quality of your current Wi-Fi connection on a scale from 0 to 100. Higher is better.
+**Where on your desk does your Mac get the best Wi-Fi?** SignalPeak is a small macOS menu bar app that helps you compare spots on your desk. Set a starting score, move your Mac, and watch what changes. **82 +10** means your Wi-Fi quality is now 82 out of 100, up 10 points.
 
-Does your MacBook get better reception beside your monitor than underneath it? Set a starting score, move your Mac, and watch the difference in the menu bar. **82 +10** means your score is now 82, up 10 points from where you started.
+By default, SignalPeak checks more often while you’re comparing positions and slows down in the background to save battery. In Low Power Mode, it checks just once every 10 seconds in the background. Your readings stay on your Mac.
+
+Built with Swift and native macOS frameworks. No accounts, analytics, or third-party dependencies.
 
 ## Build and open the app
 
@@ -28,7 +30,7 @@ To open it again later, double-click **SignalPeak** in the **build** folder. You
 4. Check the change next to the score. **+8** means better, **−8** means worse, and **+0** means unchanged.
 5. Move back and repeat. Look for an improvement that lasts across several readings.
 
-Choose **Use current score as start** to compare more spots against your new favorite. Choose **End comparison** to return to the usual menu bar display.
+Choose **Use current score as start** to compare more spots against your new favorite. Choose **End comparison** to return to the usual menu bar display. Comparisons end automatically 10 minutes after you set or replace the starting score.
 
 ## Read the graph
 
@@ -43,13 +45,13 @@ Click the bars to see the last minute of readings. The newest values are on the 
 | Router ping | How long a round trip to your local router takes | Lower |
 | Packet loss | The share of recent router checks that got no reply | Lower |
 
-The score is an estimate for comparing positions. It combines SNR (35%), signal (25%), router ping (15%), packet loss (15%) and Tx rate (10%). It averages about three seconds of readings to smooth out brief fluctuations. **Peak** shows the highest five-second average. SignalPeak doesn't measure internet download speed.
+The score is an estimate for comparing positions. It combines SNR (35%), signal (25%), router ping (15%), packet loss (15%) and Tx rate (10%). It averages readings from the last three seconds to smooth out brief fluctuations. **Peak** shows the highest five-second average. Sparse background readings don’t count toward Peak. Keep the panel open for at least five seconds to measure it. SignalPeak doesn't measure internet download speed.
 
 ## Customize SignalPeak
 
 Open the gear menu at the top of the panel.
 
-- **Refresh interval** controls how often SignalPeak asks macOS for readings. Start with **1 s** for everyday use or try **250 ms** while moving your Mac. macOS may return the same reading several times.
+- **Refresh interval** controls how often SignalPeak asks macOS for readings. **Adaptive** is the default for new installs. It checks every 5 seconds in the background (10 seconds in Low Power Mode), every 500 ms with the panel open, and every 100 ms while comparing positions. Manual settings stay fixed while connected, even after a comparison ends. All modes check every 10 seconds when disconnected and pause during system sleep. macOS may return the same reading several times.
 - **Menu bar appearance** lets you show the icon alone, add the score, or add signal strength.
 - **Launch at login** starts SignalPeak when you sign in. Move the app to Applications and open it there before turning this on. If macOS asks for approval, allow SignalPeak in System Settings under Login Items.
 - **About SignalPeak** shows the version. Use **Quit SignalPeak** or press **⌘Q** while the app is active to quit.
@@ -58,8 +60,14 @@ Hover over a measurement to learn what it means. The solid line shows signal, th
 
 ## Privacy and troubleshooting
 
-SignalPeak reads Wi-Fi measurements locally and sends a small ping to your Wi-Fi router about once a second when available. It keeps recent readings in memory and saves your display and refresh preferences locally. It sends no measurements to an external service.
+SignalPeak reads Wi-Fi measurements locally and sends a small ping to your Wi-Fi router about once a second while actively measuring and about every 5 seconds in the background (10 seconds in Adaptive mode with Low Power Mode on). It keeps recent readings in memory and saves your display and refresh preferences locally. It sends no measurements to an external service.
 
-- **Seeing a dash?** That reading is unavailable and is left out of the score. Some routers ignore pings.
-- **Comparison disappeared?** A disconnect or a detected change of channel, access point or router resets the comparison. Set a new starting score once the connection settles.
+- **Seeing a dash?** That reading is unavailable and is left out of the score. Some routers ignore pings. Once the router has answered, SignalPeak counts timeouts as packet loss over the last 10 checks. If all 10 time out, latency is unavailable and both router metrics contribute zero points until replies resume.
+- **Comparison disappeared?** Sleep, a disconnect or a detected change of channel, access point or router resets the comparison. Set a new starting score once the connection settles.
 - **Build failed?** Check that Xcode is in Applications and that Terminal is in the folder containing `build.sh`. If you see “permission denied” for the script, run `bash build.sh && open build/SignalPeak.app`.
+
+## Development checks
+
+Run `./test.sh` for offline tests of the score, comparison, refresh settings and router probe. Add `--loopback` to also try a native ping to this Mac. A reply confirms the local socket works. It does not test your Wi-Fi router.
+
+After building, run `build/SignalPeak.app/Contents/MacOS/SignalPeak --benchmark` in Terminal to sample signal strength 200 times over about 10 seconds. Move the Mac during the test. The result counts changes in reported signal strength. It cannot tell how often the hardware takes a new measurement when the signal stays the same.
