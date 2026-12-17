@@ -31,9 +31,9 @@ struct Sample {
 
 class Sampler {
     let client = CWWiFiClient.shared()
-    let store = SCDynamicStoreCreate(nil,"WiFiPace" as CFString,nil,nil)
+    let store = SCDynamicStoreCreate(nil,"SignalPeak" as CFString,nil,nil)
     var key = ""
-    let queue = DispatchQueue(label:"WiFiPace.sampling")
+    let queue = DispatchQueue(label:"SignalPeak.sampling")
     private var pending = false
     private var nextProbe = 0.0
     private var generation = 0
@@ -197,7 +197,7 @@ struct Panel: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack {
-                Text("WiFiPace").font(.headline)
+                Text("SignalPeak").font(.headline)
                 Spacer()
                 Text(model.label).foregroundStyle(.secondary).font(.callout)
             }
@@ -288,7 +288,7 @@ struct Panel: View {
                         Text("Icon and signal").tag(2)
                     }.pickerStyle(.inline)
                     Divider()
-                    Button("Quit WiFiPace") { NSApp.terminate(nil) }
+                    Button("Quit SignalPeak") { NSApp.terminate(nil) }
                 } label: {
                     Image(systemName: "gearshape")
                 }.menuStyle(.borderlessButton).fixedSize().help("Menu bar appearance and quit")
@@ -389,7 +389,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         b.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         b.title = title
-        b.toolTip = "WiFiPace · \(m.score)/100 · \(r.signal) dBm" +
+        b.toolTip = "SignalPeak · \(m.score)/100 · \(r.signal) dBm" +
             (m.baseline.map { " · Starting score \($0)" } ?? "")
     }
 }
