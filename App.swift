@@ -116,104 +116,191 @@ final class Model: ObservableObject {
         }
         refresh()
     }
-    func position() {
-        if meter.baseline == nil { meter.mark() }
-        else { meter.baseline = nil }
+    func setStart() {
+        meter.mark()
         refresh()
+    }
+
+    func endComparison() {
+        meter.baseline = nil
+        refresh()
+    }
+}
+
+private enum Trace: String, CaseIterable {
+    case signal = "Signal", noise = "Noise", snr = "SNR"
+
+    var color: Color {
+        switch self {
+        case .signal: return .teal
+        case .noise: return .orange
+        case .snr: return .purple
+        }
+    }
+    var unit: String { self == .snr ? "dB" : "dBm" }
+    func value(_ reading: Reading) -> Int? {
+        switch self {
+        case .signal: return reading.signal
+        case .noise: return reading.noise
+        case .snr: return reading.snr
+        }
+    }
+}
+
+private struct HistoryChart: View {
+    let history: [(time: Double, reading: Reading)]
+    var body: some View {
+        VStack(spacing: 4) {
+            Canvas { context, size in
+                guard let latest = history.last?.time else { return }
+                for i in 0...4 {
+                    let y = size.height * Double(i) / 4
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: 0, y: y))
+                    grid.addLine(to: CGPoint(x: size.width, y: y))
+                    context.stroke(grid, with: .color(.primary.opacity(0.13)), lineWidth: 0.6)
+                }
+                for trace in Trace.allCases {
+                    var path = Path()
+                    var last: CGPoint?
+                    for (time, reading) in history {
+                        guard let value = trace.value(reading) else { last = nil; continue }
+                        // Power ranges from -110 to -30 dBm, SNR from 0 to 80 dB.
+                        let offset = trace == .snr ? 0 : 110
+                        let fraction = min(1, max(0, Double(value + offset) / 80))
+                        let point = CGPoint(x: size.width * (1 - (latest - time) / 60),
+                                            y: size.height * (1 - fraction))
+                        if last == nil { path.move(to: point) } else { path.addLine(to: point) }
+                        last = point
+                    }
+                    context.stroke(path, with: .color(trace.color),
+                                   style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                    if let last {
+                        let dot = CGRect(x: last.x - 2.5, y: last.y - 2.5, width: 5, height: 5)
+                        context.fill(Path(ellipseIn: dot), with: .color(trace.color))
+                    }
+                }
+            }.frame(height: 92).padding(.horizontal, 3)
+            HStack {
+                Text("60s ago")
+                Spacer()
+                Text("Now")
+            }.font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
 struct Panel: View {
     @ObservedObject var model: Model
     var m: Meter { model.meter }
+
     var body: some View {
-        VStack(spacing:14) {
+        VStack(spacing: 16) {
             HStack {
                 Text("WiFiPace").font(.headline)
                 Spacer()
-                Text(model.label).foregroundStyle(.secondary)
+                Text(model.label).foregroundStyle(.secondary).font(.callout)
             }
             if let r = model.current {
-                HStack(alignment:.firstTextBaseline) {
-                    Text("\(m.score)").font(.system(size:48,weight:.medium,design:.rounded))
-                    Text(["Critical","Poor","Fair","Good","Very good","Excellent"][m.level])
+                HStack(spacing: 10) {
+                    Text("\(m.score)").font(.system(size: 46, weight: .medium, design: .rounded))
+                        .accessibilityLabel("Quality \(m.score) out of 100")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(["Critical","Poor","Fair","Good","Very good","Excellent"][m.level])
+                            .font(.headline)
+                        Text("Wi-Fi quality").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    if let d = m.delta {
-                        Text(String(format:"%+d pts",d)).foregroundStyle(d < 0 ? Color.orange : Color.teal)
-                    } else if let best = m.best { Text("Best 5s  \(best)") }
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("Best 5s  \(m.best.map(String.init) ?? "—")")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
-                HStack {
-                    Text("Signal").foregroundStyle(.teal)
-                    Text("Noise").foregroundStyle(.orange)
-                    Text("SNR").foregroundStyle(.purple)
-                    Spacer()
-                    Text("60s").foregroundStyle(.secondary)
-                }.font(.caption)
-                Canvas { context,size in
-                    // Signal and noise use -100…0 dBm. SNR uses 0…100 dB.
-                    func line(_ color: Color,_ value: (Reading)->Int?) {
-                        var path = Path(), start = true
-                        guard let latest = model.history.last?.time else { return }
-                        for (time,item) in model.history {
-                            guard let n = value(item) else { start = true; continue }
-                            let p = CGPoint(x:size.width*(1-(latest-time)/60),y:size.height*(1-Double(n)/100))
-                            if start { path.move(to:p) } else { path.addLine(to:p) }
-                            start = false
+                VStack(spacing: 10) {
+                    HStack(spacing: 0) {
+                        ForEach(Trace.allCases, id: \.self) { trace in
+                            VStack(spacing: 3) {
+                                HStack(spacing: 4) {
+                                    Circle().fill(trace.color).frame(width: 7, height: 7)
+                                    Text(trace.rawValue).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text(trace.value(r).map { "\($0) \(trace.unit)" } ?? "—")
+                                    .font(.system(size: 14, weight: .medium))
+                            }.frame(maxWidth: .infinity)
                         }
-                        context.stroke(path,with:.color(color),lineWidth:2)
                     }
-                    line(.teal) { 100+$0.signal }
-                    line(.orange) { $0.noise.map { 100+$0 } }
-                    line(.purple) { $0.snr }
-                }.frame(height:92).background(.primary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius:8))
-                Grid(horizontalSpacing:16,verticalSpacing:12) {
-                    GridRow {
-                        metric("Signal","\(r.signal) dBm")
-                        metric("Noise",r.noise.map { "\($0) dBm" })
-                        metric("SNR",r.snr.map { "\($0) dB" })
-                    }
-                    GridRow {
-                        metric("Tx rate",r.rate.map { "\(Int($0)) Mbps" })
-                        metric("Router",r.latency.map { String(format:"%.1f ms",$0) })
-                        metric("Loss",r.loss.map { String(format:"%.0f%%",$0*100) })
-                    }
+                    HistoryChart(history: model.history)
                 }
-                if let b = m.baseline {
-                    Text("Baseline  \(b)     ·     Best 5s  \(m.best.map(String.init) ?? "—")")
-                }
-                HStack {
-                    Button(m.baseline == nil ? "Start positioning" : "End positioning") { model.position() }.buttonStyle(.borderedProminent)
-                    if m.baseline != nil { Button("Reset baseline") { model.meter.mark(); model.refresh() } }
+                HStack(spacing: 0) {
+                    metric("Tx rate", r.rate.map { "\(Int($0)) Mbps" })
+                    Divider()
+                    metric("Router ping", r.latency.map { String(format: "%.1f ms", $0) })
+                    Divider()
+                    metric("Packet loss", r.loss.map { String(format: "%.0f%%", $0 * 100) })
+                }.fixedSize(horizontal: false, vertical: true)
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    if let start = m.baseline, let change = m.delta {
+                        HStack {
+                            Text("Starting score  \(start)").font(.headline)
+                            Spacer()
+                            Text(change == 0 ? "No change" :
+                                "\(abs(change)) \(abs(change) == 1 ? "point" : "points") \(change > 0 ? "higher" : "lower")")
+                                .font(.headline)
+                                .foregroundStyle(change < 0 ? Color.orange : Color.primary)
+                        }
+                        Text("Move your Mac and pause for 5 seconds at each spot. The menu bar shows the change from your start.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("Use current score as start", action: model.setStart)
+                                .help("Replace the starting score and reset the best 5-second average.")
+                            Spacer()
+                            Button("End comparison", action: model.endComparison)
+                        }
+                    } else {
+                        Text("Compare positions").font(.headline)
+                        Text("Set your starting score here, then move your Mac to see if Wi-Fi improves.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(action: model.setStart) {
+                            Label("Set starting score", systemImage: "scope")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.borderedProminent).controlSize(.large)
+                    }
                 }
             } else {
                 Text("Connect to Wi-Fi to measure signal quality.").padding(.vertical)
             }
             Divider()
             HStack {
-                Text("Signal refresh")
-                Spacer()
-                Picker("Signal refresh", selection:$model.interval) {
-                    ForEach(Model.intervals,id: \.self) { ms in
+                Picker("Refresh", selection: $model.interval) {
+                    ForEach(Model.intervals, id: \.self) { ms in
                         Text(ms == 1000 ? "1 s  (1 Hz)" : "\(ms) ms  (\(1000/ms) Hz)").tag(ms)
                     }
-                }.labelsHidden().frame(width:150)
-            }.help("How often to query macOS. Router checks run about once per second.")
-            HStack {
-                Picker("Menu bar",selection:$model.style) {
-                    Text("Icon").tag(0)
-                    Text("Score").tag(1)
-                    Text("Signal").tag(2)
-                }.frame(width:180)
+                }.frame(width: 185)
+                .help("How often to query macOS. Router checks run about once per second.")
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-            }
-        }.monospacedDigit().padding(20).frame(width:350)
+                Menu {
+                    Picker("Menu bar", selection: $model.style) {
+                        Text("Icon only").tag(0)
+                        Text("Icon and score").tag(1)
+                        Text("Icon and signal").tag(2)
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Button("Quit WiFiPace") { NSApp.terminate(nil) }
+                } label: {
+                    Image(systemName: "gearshape")
+                }.menuStyle(.borderlessButton).fixedSize().help("Menu bar appearance and quit")
+            }.controlSize(.small)
+        }.monospacedDigit().padding(18).frame(width: 378)
     }
-    func metric(_ title:String,_ value:String?) -> some View {
-        VStack {
+
+    private func metric(_ title: String, _ value: String?) -> some View {
+        VStack(spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value ?? "—").bold()
-        }.frame(maxWidth:.infinity)
+            Text(value ?? "—").font(.system(size: 14, weight: .medium))
+        }.frame(maxWidth: .infinity)
     }
 }
 
@@ -261,30 +348,48 @@ final class App: NSObject, NSApplicationDelegate {
     func draw() {
         guard let b = item.button else { return }
         let m = model.meter
-        b.imagePosition = .imageLeading
-        b.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
-        b.alphaValue = 1
+        b.alignment = .center
         guard let r = model.current else {
+            b.imagePosition = .imageOnly
             b.image = NSImage(systemSymbolName:"wifi.slash",accessibilityDescription:model.label)
             b.title = ""
             b.toolTip = model.label
             return
         }
-        let icon = NSImage(size:NSSize(width:20,height:16),flipped:false) { _ in
+        let icon = NSImage(size: NSSize(width: 19, height: 15), flipped: false) { _ in
             for i in 0..<5 {
-                NSColor.black.withAlphaComponent(i < max(1,m.level) ? 1 : 0.22).setFill()
-                NSBezierPath(roundedRect:NSRect(x:i*4,y:1,width:3,height:3+i*3),xRadius:1,yRadius:1).fill()
+                NSColor.black.withAlphaComponent(i < m.level ? 1 : 0.22).setFill()
+                let bar = NSRect(x: i * 4, y: 0, width: 3, height: 3 + i * 3)
+                NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
             }
             return true
         }
         icon.isTemplate = true
         b.image = icon
-        if m.level == 1 { b.alphaValue = Int(Date().timeIntervalSince1970)%2 == 0 ? 1 : 0.65 }
-        var title = model.style == 1 ? " \(m.score)" : model.style == 2 ? " \(r.signal) dBm" : ""
-        if let d = m.delta {
-            title = " \(m.score) " + (d == 0 ? "±0" : "\(d > 0 ? "↑" : "↓")\(abs(d))")
-        } else { title += m.trend }
-        b.title = (m.level == 0 ? " !" : "") + title
-        b.toolTip = "WiFiPace · \(m.score)/100 · \(r.signal) dBm"
+        // AppKit handles the image gap and outer margins. Figure spaces match
+        // the font's digit width, keeping the icon anchored as numbers change.
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        b.font = font
+        func digits(_ number: Int) -> String {
+            let text = String(abs(number))
+            return String(repeating: "\u{2007}", count: max(0, 3 - text.count)) + text
+        }
+        let title: String
+        if let delta = m.delta {
+            let sign = delta < 0 ? "−" : "+"
+            title = digits(m.score) + " " + sign + String(abs(delta))
+                + String(repeating: "\u{2007}", count: max(0, 3 - String(abs(delta)).count))
+        } else if model.style == 1 {
+            title = digits(m.score)
+        } else if model.style == 2 {
+            title = String(repeating: "\u{2007}", count: max(0, 3 - String(abs(r.signal)).count))
+                + "−" + String(abs(r.signal))
+        } else {
+            title = ""
+        }
+        b.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        b.title = title
+        b.toolTip = "WiFiPace · \(m.score)/100 · \(r.signal) dBm" +
+            (m.baseline.map { " · Starting score \($0)" } ?? "")
     }
 }

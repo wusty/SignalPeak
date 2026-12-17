@@ -37,12 +37,6 @@ struct Meter {
     var level = 0
     var score: Int { scores.last?.value ?? 0 }
     var delta: Int? { baseline.map { score - $0 } }
-    var trend: String {
-        guard let newest = scores.last,
-              let previous = scores.last(where:{ newest.time - $0.time >= 4 }) else { return "" }
-        let change = score - previous.value
-        return change >= 3 ? "↑" : change <= -3 ? "↓" : ""
-    }
     mutating func record(_ raw: Double, at now: Double) {
         recent.removeAll { now - $0.time >= 3 }
         recent.append((now,raw))
