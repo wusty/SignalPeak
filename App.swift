@@ -33,6 +33,10 @@ class Sampler {
     let client = CWWiFiClient.shared()
     let store = SCDynamicStoreCreate(nil,"WiFiPace" as CFString,nil,nil)
     var key = ""
+    let queue = DispatchQueue(label:"WiFiPace.sampling")
+    private var pending = false
+    private var nextProbe = 0.0
+    private var generation = 0
     var probes = [Double?]()
     func sample() -> Sample? {
         guard let wifi = client.interface(), let name = wifi.interfaceName,
@@ -49,10 +53,25 @@ class Sampler {
         let band = channel.channelBand == .band2GHz ? "2.4 GHz" : channel.channelBand == .band5GHz ? "5 GHz" : "Other band"
         let label = "\(band)  ·  Channel \(channel.channelNumber)"
         let id = label + router + (wifi.bssid() ?? "")
-        if key != id { probes = []; key = id }
-        if !router.isEmpty {
-            probes.append(probe(router,interface:name))
-            probes = Array(probes.suffix(10))
+        if key != id {
+            probes = []
+            key = id
+            generation += 1
+            nextProbe = 0
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !router.isEmpty && !pending && now >= nextProbe {
+            pending = true
+            nextProbe = now + 0.97
+            let session = generation
+            DispatchQueue.global(qos:.utility).async { [self] in
+                let result = probe(router,interface:name)
+                queue.async { [self] in
+                    pending = false
+                    guard session == generation else { return }
+                    probes = Array((probes + [result]).suffix(10))
+                }
+            }
         }
         // A gateway that never responds may be blocking ICMP.
         let usable = probes.contains(where: { $0 != nil })
@@ -63,14 +82,25 @@ class Sampler {
 
 final class Model: ObservableObject {
     @Published var meter = Meter()
-    @Published var history = [Reading]()
+    @Published var history = [(time: Double, reading: Reading)]()
+    static let intervals = [1000,500,250,100,50]
+    @Published var interval: Int = {
+        let saved = UserDefaults.standard.integer(forKey:"refreshMilliseconds")
+        return Model.intervals.contains(saved) ? saved : 1000
+    }() {
+        didSet {
+            UserDefaults.standard.set(interval,forKey:"refreshMilliseconds")
+            reschedule(interval)
+        }
+    }
+    var reschedule: (Int) -> Void = { _ in }
     @Published var label = "Checking Wi-Fi…"
     @Published var style = UserDefaults.standard.integer(forKey:"style") {
         didSet { UserDefaults.standard.set(style,forKey:"style"); refresh() }
     }
     var refresh: () -> Void = {}
     var key = ""
-    var current: Reading? { history.last }
+    var current: Reading? { history.last?.reading }
     func update(_ sample: Sample?) {
         if key != sample?.id {
             meter = Meter()
@@ -79,8 +109,10 @@ final class Model: ObservableObject {
         key = sample?.id ?? ""
         label = sample?.label ?? "Wi-Fi unavailable"
         if let sample {
-            history = Array((history + [sample.reading]).suffix(60))
-            meter.record(sample.reading.score)
+            let now = ProcessInfo.processInfo.systemUptime
+            history.removeAll { now - $0.time > 60 }
+            history.append((now,sample.reading))
+            meter.record(sample.reading.score, at:now)
         }
         refresh()
     }
@@ -121,9 +153,10 @@ struct Panel: View {
                     // Signal and noise use -100…0 dBm. SNR uses 0…100 dB.
                     func line(_ color: Color,_ value: (Reading)->Int?) {
                         var path = Path(), start = true
-                        for (i,item) in model.history.reversed().enumerated() {
+                        guard let latest = model.history.last?.time else { return }
+                        for (time,item) in model.history {
                             guard let n = value(item) else { start = true; continue }
-                            let p = CGPoint(x:size.width*(1-Double(i)/59),y:size.height*(1-Double(n)/100))
+                            let p = CGPoint(x:size.width*(1-(latest-time)/60),y:size.height*(1-Double(n)/100))
                             if start { path.move(to:p) } else { path.addLine(to:p) }
                             start = false
                         }
@@ -156,6 +189,15 @@ struct Panel: View {
                 Text("Connect to Wi-Fi to measure signal quality.").padding(.vertical)
             }
             Divider()
+            HStack {
+                Text("Signal refresh")
+                Spacer()
+                Picker("Signal refresh", selection:$model.interval) {
+                    ForEach(Model.intervals,id: \.self) { ms in
+                        Text(ms == 1000 ? "1 s  (1 Hz)" : "\(ms) ms  (\(1000/ms) Hz)").tag(ms)
+                    }
+                }.labelsHidden().frame(width:150)
+            }.help("How often to query macOS. Router checks run about once per second.")
             HStack {
                 Picker("Menu bar",selection:$model.style) {
                     Text("Icon").tag(0)
@@ -193,7 +235,7 @@ final class App: NSObject, NSApplicationDelegate {
     let pop = NSPopover()
     let model = Model()
     let sampler = Sampler()
-    let timer = DispatchSource.makeTimerSource(queue:DispatchQueue(label:"WiFiPace.sampling"))
+    lazy var timer = DispatchSource.makeTimerSource(queue:sampler.queue)
     func applicationDidFinishLaunching(_ notification: Notification) {
         pop.behavior = .transient
         pop.contentViewController = NSHostingController(rootView:Panel(model:model))
@@ -201,7 +243,10 @@ final class App: NSObject, NSApplicationDelegate {
         item.button?.action = #selector(toggle)
         model.refresh = { [weak self] in self?.draw() }
         draw()
-        timer.schedule(deadline:.now(),repeating:1)
+        model.reschedule = { [weak self] milliseconds in
+            self?.timer.schedule(deadline:.now(),repeating:.milliseconds(milliseconds))
+        }
+        model.reschedule(model.interval)
         timer.setEventHandler { [self] in
             let sample = sampler.sample()
             DispatchQueue.main.async { self.model.update(sample) }

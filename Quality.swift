@@ -30,32 +30,37 @@ struct Reading {
 }
 
 struct Meter {
-    var recent = [Double]()
-    var scores = [Int]()
+    var recent = [(time:Double, value:Double)]()
+    var scores = [(time:Double, value:Int)]()
     var baseline: Int?
     var best: Int?
     var level = 0
-    var score: Int { scores.last ?? 0 }
+    var score: Int { scores.last?.value ?? 0 }
     var delta: Int? { baseline.map { score - $0 } }
     var trend: String {
-        guard scores.count >= 5 else { return "" }
-        let change = score - scores[scores.count-5]
+        guard let newest = scores.last,
+              let previous = scores.last(where:{ newest.time - $0.time >= 4 }) else { return "" }
+        let change = score - previous.value
         return change >= 3 ? "↑" : change <= -3 ? "↓" : ""
     }
-    mutating func record(_ raw: Double) {
-        recent = Array((recent + [raw]).suffix(3))
-        scores = Array((scores + [Int((recent.reduce(0,+)/Double(recent.count)).rounded())]).suffix(60))
+    mutating func record(_ raw: Double, at now: Double) {
+        recent.removeAll { now - $0.time >= 3 }
+        recent.append((now,raw))
+        let mean = recent.reduce(0) { $0 + $1.value } / Double(recent.count)
+        scores.removeAll { now - $0.time > 6 }
+        scores.append((now,Int(mean.rounded())))
         let cuts = [20,40,60,75,90]
         let margin = scores.count == 1 ? 0 : 1
         while level < 5 && score >= cuts[level] + margin { level += 1 }
         while level > 0 && score < cuts[level-1] - margin { level -= 1 }
-        if scores.count >= 5 {
-            best = max(best ?? 0, scores.suffix(5).reduce(0,+)/5)
+        if let first = scores.first, now - first.time >= 5 {
+            let window = scores.suffix(from:scores.firstIndex { now - $0.time < 5 } ?? scores.endIndex)
+            best = max(best ?? 0, window.reduce(0) { $0 + $1.value } / window.count)
         }
     }
     mutating func mark() {
         baseline = score
         best = nil
-        scores = [score]
+        scores = Array(scores.suffix(1))
     }
 }
