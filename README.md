@@ -1,3 +1,5 @@
+<img align="right" src="docs/icon.png" width="96" alt="">
+
 # SignalPeak
 
 **Where on your desk does your Mac get the best Wi-Fi?** SignalPeak is a small macOS menu bar app that helps you compare spots on your desk. Set a starting score, move your Mac, and watch what changes. **82 +10** means your Wi-Fi quality is now 82 out of 100, up 10 points.
@@ -6,7 +8,17 @@ By default, SignalPeak checks more often while you’re comparing positions and 
 
 Built with Swift and native macOS frameworks. No accounts, analytics, or third-party dependencies.
 
-## Build and open the app
+<img src="docs/light.png" width="47%" alt="SignalPeak in light mode showing a quality score of 79"> <img src="docs/dark.png" width="47%" alt="SignalPeak in dark mode showing the same readings">
+
+*Light and dark previews with sample readings.*
+
+## Get SignalPeak
+
+Requires **macOS 14 Sonoma or later** and Wi-Fi.
+
+**Apple silicon** — Download the app ZIP from [the beta release](https://github.com/wusty/SignalPeak/releases/tag/v0.9.0), unzip it, and drag SignalPeak into Applications. Open it and look for five bars near the clock. The beta is ad-hoc signed and hasn't been notarized by Apple. If macOS blocks it, build locally using the steps below.
+
+### Build from source
 
 You'll need a Mac with Wi-Fi and the full Xcode app installed in Applications. Open Xcode once to finish setup. SignalPeak has no third-party dependencies.
 
@@ -71,3 +83,8 @@ SignalPeak reads Wi-Fi measurements locally and sends a small ping to your Wi-Fi
 Run `./test.sh` for offline tests of the score, comparison, refresh settings and router probe. Add `--loopback` to also try a native ping to this Mac. A reply confirms the local socket works. It does not test your Wi-Fi router.
 
 After building, run `build/SignalPeak.app/Contents/MacOS/SignalPeak --benchmark` in Terminal to sample signal strength 200 times over about 10 seconds. Move the Mac during the test. The result counts changes in reported signal strength. It cannot tell how often the hardware takes a new measurement when the signal stays the same.
+
+
+## License
+
+[MIT](LICENSE). See the [changelog](CHANGELOG.md) for beta limitations and release notes.

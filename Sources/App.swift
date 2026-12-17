@@ -291,7 +291,12 @@ private struct SettingsMenu: View {
                         .foregroundColor: NSColor.labelColor,
                         .paragraphStyle: paragraph
                     ])
-                NSApp.orderFrontStandardAboutPanel(options: [.credits: overview])
+                let credits = NSMutableAttributedString(attributedString: overview)
+                credits.append(NSAttributedString(string: "\nSignalPeak on GitHub", attributes: [
+                    .link: "https://github.com/wusty/SignalPeak", .paragraphStyle: paragraph,
+                    .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+                ]))
+                NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
             }
             Button("Quit SignalPeak") { NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
